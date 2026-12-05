@@ -349,6 +349,13 @@ async function endCapture(n){
   releaseMic();
 }
 /* マイクを開いたままだと、スマホが「通話モード」になって他の音(YouTubeなど)が小さくなるので、使い終わったら閉じる */
+/* マイクを使ったあとは音声エンジンも作り直し、スマホの「通話モード」(音が小さくなる・音量が変えられない)から抜ける。
+   録った音はエンジンとは別に持っているので消えない */
+function resetEngine(){
+  if(!ctx||S.playing||S.rec)return;
+  const old=ctx;ctx=null;master=null;zero=null;wkOK=false;live=[];liveG=new Map();
+  try{old.close()}catch(e){}
+}
 function releaseMic(){
   try{micSrc&&micSrc.disconnect()}catch(e){}
   if(mic)mic.getTracks().forEach(t=>t.stop());
@@ -368,7 +375,8 @@ async function startRec(){
   S.rec=true;S.sel=null;document.body.classList.add('rec');render();play(from);
   try{wake=navigator.wakeLock?await navigator.wakeLock.request('screen'):null}catch(e){}
 }
-async function stopRec(){
+async function stopRec(){await stopRecCore();resetEngine()}
+async function stopRecCore(){
   if(!S.rec)return;
   const node=recNode,wasWaiting=S.waiting;S.rec=false;document.body.classList.remove('rec');
   await endCapture(node);
@@ -388,7 +396,8 @@ async function stopRec(){
   ui();changed();toast('録音しました。端をドラッグすると前後も伸ばせます');
 }
 
-async function calibrate(btn){
+async function calibrate(btn){await calibrateCore(btn);resetEngine()}
+async function calibrateCore(btn){
   if(S.playing||S.rec)return;
   if(!await prepMic())return;
   btn.disabled=true;btn.textContent='測定中…静かに';
