@@ -75,6 +75,15 @@ body.rec #ph{background:var(--rec)}body.rec #ph::before{border-top-color:var(--r
 .hint{position:sticky;left:0;width:min(100vw,520px);padding:22px 16px;color:var(--dim);font-size:14px;line-height:1.8}
 .hint b{color:var(--ink)}
 </style>
+<style>
+#ytbox{height:200px;flex:none;background:#000;position:relative}
+#ytbox iframe,#ytp{position:absolute;inset:0;width:100%;height:100%;border:0}
+.row.yt{height:48px}.row.yt .th{flex-direction:row;align-items:center;gap:4px}.row.yt .nm{flex:1}
+.row.yt .nm{font-size:12px}.row.yt .ms{flex:none}.row.yt .ms button{min-height:32px;width:34px;flex:none}
+.row.yt .clip{background:repeating-linear-gradient(135deg,rgba(255,91,91,.18) 0 8px,rgba(255,91,91,.08) 8px 16px);top:5px;bottom:5px}
+.row.yt .clip span{top:8px;font-size:12px}
+</style>
+<div id="ytbox" hidden><div id="ytp"></div></div>
 <div id="sc"><div id="tl">
   <div class="rrow"><div class="corner">トラック</div><div id="ruler"></div></div>
   <div id="rows"></div>
@@ -142,7 +151,7 @@ input[type=range]{width:100%;accent-color:#fff;height:32px}
 const $=s=>document.querySelector(s);
 const HW=92, PK=100;
 const COLORS=['#f6ad55','#4fd1c5','#b794f4','#63b3ed','#f687b3','#9ae6b4','#fc8181','#faf089'];
-const S={tracks:[],clips:[],sel:null,selT:null,pps:50,head:0,inP:null,outP:null,pre:2,lat:null,take:0,playing:false,rec:false};
+const S={tracks:[],clips:[],sel:null,selT:null,pps:50,head:0,inP:null,outP:null,pre:2,lat:null,take:0,playing:false,rec:false,waiting:false,yt:null};
 const bufs=new Map();
 let ctx=null,master=null,live=[],liveG=new Map(),t0=0,p0=0,raf=0,clipBoard=null;
 const undoS=[],redoS=[];
@@ -199,23 +208,100 @@ function schedule(ac,out,from,when,skipT,onlyT){
   return{nodes,gm};
 }
 function halt(){for(const n of live){try{n.stop()}catch(e){}}live=[];for(const g of liveG.values()){try{g.disconnect()}catch(e){}}liveG=new Map()}
-function pos(){return p0+Math.max(0,ctx.currentTime-t0)}
-function play(from){
-  ensureCtx();halt();p0=from;t0=ctx.currentTime+.05;
+function pos(){return S.waiting?S.head:p0+Math.max(0,ctx.currentTime-t0)}
+function startAudio(from){
+  p0=from;t0=ctx.currentTime+.05;
   const r=schedule(ctx,master,from,t0,S.rec?recInfo.t:null);live=r.nodes;liveG=r.gm;
-  S.playing=true;ui();cancelAnimationFrame(raf);raf=requestAnimationFrame(tick);
+  S.playing=true;S.waiting=false;ui();cancelAnimationFrame(raf);raf=requestAnimationFrame(tick);
 }
+function play(from){
+  ensureCtx();halt();const tok=++ytTok;clearTimeout(ytStartT);
+  if(!ytOn())return startAudio(from);
+  const y=S.yt,vt=from-y.off,dur=y.dur||1e9;
+  if(vt>=0&&vt<dur-.2){
+    /* 動画が実際に再生され始めてから、その位置に合わせて音を鳴らす */
+    S.playing=true;S.waiting=true;S.head=from;ui();setSt('YouTube 読み込み中…');
+    ytP.seekTo(vt,true);ytP.playVideo();
+    const t1=Date.now(),wait=()=>{
+      if(tok!==ytTok)return;
+      if(ytP.getPlayerState()===1){startAudio(ytP.getCurrentTime()+y.off+.05);ytLastFix=Date.now();if(!S.rec)setSt('YouTube と一緒に再生中');return}
+      if(Date.now()-t1>8000){S.playing=false;S.waiting=false;ui();if(S.rec)stopRec();toast('YouTubeが再生できません。動画を一度タップして再生・停止してから ▶ を押してください');return}
+      setTimeout(wait,40);
+    };wait();
+    return;
+  }
+  ytP.pauseVideo();
+  startAudio(from);
+  if(vt<0){ytP.seekTo(0,true);ytP.pauseVideo();ytStartT=setTimeout(()=>{if(tok===ytTok&&S.playing){ytP.playVideo();ytLastFix=0}},Math.max(0,-vt*1000-150))}
+}
+function stopAll(){halt();ytTok++;clearTimeout(ytStartT);if(ytOn())ytP.pauseVideo();S.waiting=false}
 function pause(){
   if(S.rec)return stopRec();
   if(!S.playing)return;
-  S.head=pos();halt();S.playing=false;cancelAnimationFrame(raf);ui();updPH();
+  S.head=pos();stopAll();S.playing=false;cancelAnimationFrame(raf);ui();updPH();
 }
 function tick(){
-  if(!S.playing)return;
+  if(!S.playing||S.waiting)return;
   S.head=pos();updPH();follow();
+  if(ytOn()&&Date.now()-ytLastFix>1500){
+    const vt=S.head-S.yt.off,st=ytP.getPlayerState();
+    if(vt>0&&vt<(S.yt.dur||1e9)-.3){
+      if(st!==1&&st!==3){ytP.playVideo()}
+      else if(st===1&&Math.abs(ytP.getCurrentTime()-vt)>.25){ytP.seekTo(vt+.1,true);ytLastFix=Date.now()}
+    }
+  }
+  const endT=Math.max(songEnd(),S.yt&&S.yt.dur?S.yt.off+S.yt.dur:0);
   if(S.rec){if(S.outP!=null&&S.outP>recInfo.punch&&S.head>=S.outP+.25){stopRec();return}}
-  else if(S.head>songEnd()+.3){pause();return}
+  else if(S.head>endT+.3){pause();return}
   raf=requestAnimationFrame(tick);
+}
+
+/* ---------- YouTube 埋め込み再生 ---------- */
+let ytP=null,ytReady=false,ytApiP=null,ytTok=0,ytStartT=0,ytLastFix=0;
+const ytOn=()=>!!(S.yt&&ytP&&ytReady);
+function ytId(s){s=String(s||'').trim();const m=s.match(/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/|live\/)([\w-]{11})/);return m?m[1]:(/^[\w-]{11}$/.test(s)?s:null)}
+function loadYTApi(){
+  if(ytApiP)return ytApiP;
+  ytApiP=new Promise((res,rej)=>{if(window.YT&&YT.Player)return res();window.onYouTubeIframeAPIReady=res;const sc=document.createElement('script');sc.src='https://www.youtube.com/iframe_api';sc.onerror=()=>{ytApiP=null;rej()};document.head.appendChild(sc)});
+  return ytApiP;
+}
+function ytVol(){if(!ytOn())return;ytP.setVolume(S.yt.vol);S.yt.mute?ytP.mute():ytP.unMute()}
+function ytMeta(){if(!ytOn())return;const d=ytP.getDuration();const v=ytP.getVideoData&&ytP.getVideoData();let ch=false;if(d&&Math.abs(d-(S.yt.dur||0))>.01){S.yt.dur=d;ch=true}if(v&&v.title&&v.title!==S.yt.title){S.yt.title=v.title;ch=true}if(ch){render();queueSave()}}
+async function mountYT(){
+  const box=$('#ytbox');
+  if(!S.yt){box.hidden=true;if(ytP){try{ytP.stopVideo()}catch(e){}}return}
+  box.hidden=false;
+  try{await loadYTApi()}catch(e){return toast('YouTubeを読み込めませんでした(通信を確認してください)')}
+  if(ytP&&ytReady){ytP.cueVideoById(S.yt.id);setTimeout(ytMeta,1500);return}
+  if(ytP)return;
+  ytP=new YT.Player('ytp',{videoId:S.yt.id,width:'100%',height:'100%',
+    playerVars:{playsinline:1,rel:0,disablekb:1,modestbranding:1},
+    events:{onReady:()=>{ytReady=true;ytVol();ytMeta()},
+      onStateChange:e=>{ytMeta();if(e.data===1&&!S.playing&&!S.rec){/* 動画側の再生ボタンで再生されたら止める */ytP.pauseVideo();toast('再生はアプリ下の ▶ から')}},
+      onError:()=>toast('この動画は埋め込み再生できません(投稿者が許可していない可能性があります)')}});
+}
+function ytSheet(){
+  if(S.rec)return;const y=S.yt||{off:0,vol:100};
+  sheet(`<h2>YouTube を伴奏にする</h2>
+  <label>動画のURL</label><input type="text" id="yu" placeholder="https://youtu.be/…" value="${S.yt?'https://youtu.be/'+esc(S.yt.id):''}">
+  <label>動画の始まりをタイムラインのどこに置くか <b id="yov">${fmt(y.off)}</b></label>
+  <div class="r2"><button data-o="-1">-1秒</button><button data-o="-0.1">-0.1</button><button data-o="-0.01">-0.01</button><button data-o="0.01">+0.01</button><button data-o="0.1">+0.1</button><button data-o="1">+1秒</button></div>
+  <label>音量 <span id="yvv">${y.vol}%</span></label><input type="range" id="yv" min="0" max="100" value="${y.vol}">
+  <p class="note">YouTube の音は<b>アプリに取り込めない</b>ので、書き出しには入りません(自分の声だけ書き出されます)。通信状況によって少しズレることがあり、ズレが大きいと自動で位置を直します。録った声がズレて聞こえたら、上の数値で合わせてください。<br>投稿者が埋め込みを許可していない動画は再生できません。</p>
+  <div class="r2"><button class="pri" id="yok">${S.yt?'更新':'この動画を使う'}</button>${S.yt?'<button class="danger" id="yrm">外す</button>':''}</div>
+  <div class="r2"><button data-x>閉じる</button></div>`,sh=>{
+    let off=y.off;
+    sh.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{off=Math.max(0,Math.round((off+(+b.dataset.o))*100)/100);sh.querySelector('#yov').textContent=fmt(off);if(S.yt){S.yt.off=off;render();queueSave()}});
+    sh.querySelector('#yv').oninput=e=>{sh.querySelector('#yvv').textContent=e.target.value+'%';if(S.yt){S.yt.vol=+e.target.value;ytVol();queueSave()}};
+    sh.querySelector('#yok').onclick=()=>{
+      const id=ytId(sh.querySelector('#yu').value);if(!id)return toast('YouTube のURLを貼ってください');
+      if(S.playing)pause();
+      const same=S.yt&&S.yt.id===id;
+      S.yt={id,off,vol:+sh.querySelector('#yv').value,mute:S.yt?S.yt.mute:false,title:same?S.yt.title:'',dur:same?S.yt.dur:0};
+      sh.classList.remove('on');render();queueSave();mountYT();toast('YouTube を伴奏にしました。▶ で一緒に再生されます');
+    };
+    const rm=sh.querySelector('#yrm');if(rm)rm.onclick=()=>{if(S.playing)pause();S.yt=null;sh.classList.remove('on');mountYT();render();queueSave()};
+  });
 }
 function follow(){
   const sc=$('#sc'),x=HW+S.head*S.pps;
@@ -257,7 +343,7 @@ async function startRec(){
   if(!await prepMic())return;
   let tr=trk(S.selT);
   if(!tr){snap();tr=addTrack('ボーカル')}
-  if(S.playing){S.head=pos();halt();S.playing=false}
+  if(S.playing){S.head=pos();stopAll();S.playing=false}
   const punch=S.inP!=null?S.inP:S.head,from=Math.max(0,punch-S.pre);
   recCh=[];recF0=null;recInfo={t:tr.id,punch,from};
   recNode=capture(d=>{if(recF0==null)recF0=d.f;recCh.push(d.d)});
@@ -266,13 +352,13 @@ async function startRec(){
 }
 async function stopRec(){
   if(!S.rec)return;
-  const node=recNode;S.rec=false;document.body.classList.remove('rec');
+  const node=recNode,wasWaiting=S.waiting;S.rec=false;document.body.classList.remove('rec');
   await endCapture(node);
-  halt();S.playing=false;cancelAnimationFrame(raf);
+  stopAll();S.playing=false;cancelAnimationFrame(raf);
   try{wake&&wake.release()}catch(e){}wake=null;
   const sr=ctx.sampleRate,data=joinChunks(recCh);recCh=[];
   S.head=recInfo.punch;
-  if(recF0==null||data.length<sr*.2){toast('録音が短すぎます');ui();render();return}
+  if(wasWaiting||recF0==null||data.length<sr*.2){toast('録音が短すぎます');ui();render();return}
   const at0=p0+(recF0/sr-t0)-S.lat/1000;
   const ks=Math.max(recInfo.punch,at0);let ke=at0+data.length/sr;
   if(S.outP!=null&&S.outP>ks)ke=Math.min(ke,S.outP);
@@ -349,13 +435,14 @@ function zoom(k){S.pps=Math.min(800,Math.max(6,S.pps*k));render();const sc=$('#s
 
 /* ---------- 描画 ---------- */
 function render(){
-  const sc=$('#sc'),end=Math.max(songEnd(),S.head,S.outP||0)+20;
+  const sc=$('#sc'),end=Math.max(songEnd(),S.head,S.outP||0,S.yt?S.yt.off+(S.yt.dur||30):0)+20;
   const W=Math.max(end*S.pps,sc.clientWidth-HW),tl=$('#tl');
   tl.style.setProperty('--W',W+'px');tl.style.width=(W+HW)+'px';
   const st=[.25,.5,1,2,5,10,15,30,60,120].find(v=>v*S.pps>=58)||120;let r='';
   for(let t=0;t<=end;t+=st)r+=`<b style="left:${t*S.pps}px">${st<1?t.toFixed(2)+'s':fmt(t).slice(0,-3)}</b>`;
   $('#ruler').innerHTML=r;
   let h='';
+  if(S.yt){const y=S.yt;h+=`<div class="row yt"><div class="th" data-yt><div class="nm">YouTube</div><div class="ms"><button class="m${y.mute?' on':''}" data-ytm>M</button></div></div><div class="lane"><div class="clip ytc" style="left:${y.off*S.pps}px;width:${Math.max(40,(y.dur||30)*S.pps)}px;--c:#ff5b5b"><span>${esc(y.title||'YouTube 動画')}${y.dur?'':'(長さ取得中)'}</span></div></div></div>`}
   for(const tr of S.tracks){
     let cl='';
     for(const c of S.clips){if(c.t!==tr.id)continue;const on=c.id===S.sel;
@@ -365,7 +452,7 @@ function render(){
   h+=`<div class="add"><button data-addt>＋ トラック追加</button></div>`;
   if(!S.clips.length)h+=`<div class="hint"><b>使い方</b><br>1. 「読込」で伴奏の音声・動画ファイルを入れる<br>2. 録音したいトラックの名前をタップ(赤い点が録音先)<br>3. ● で録音、もう一度 ● で停止<br>4. 曲を分けて録るときは IN / OUT で範囲を決める<br>5. 再生位置は下の「-5秒」「+1秒」などのボタンで動かせます(長押しで連続)。時刻をタップすると数字で指定できます<br><b>イヤホン推奨</b>(Bluetoothは遅れが大きいので有線がおすすめ)</div>`;
   $('#rows').innerHTML=h;
-  for(const el of document.querySelectorAll('.clip'))drawClip(el,clipOf(el.dataset.c));
+  for(const el of document.querySelectorAll('.clip[data-c]'))drawClip(el,clipOf(el.dataset.c));
   updPH();ui();
 }
 function drawClip(el,c){
@@ -416,7 +503,7 @@ sc.addEventListener('pointermove',e=>{
   if(d.k==='m'){
     c.s=Math.max(0,d.s0+dx);
     const row=document.elementFromPoint(e.clientX,e.clientY);const rw=row&&row.closest('.row');
-    if(rw&&rw.dataset.t!==c.t){c.t=rw.dataset.t;S.selT=c.t;rw.querySelector('.lane').appendChild(d.el);d.el.style.setProperty('--c',trk(c.t).col)}
+    if(rw&&rw.dataset.t&&rw.dataset.t!==c.t){c.t=rw.dataset.t;S.selT=c.t;rw.querySelector('.lane').appendChild(d.el);d.el.style.setProperty('--c',trk(c.t).col)}
   }else if(d.k==='l'){
     dx=Math.min(Math.max(dx,-d.o0,-d.s0),d.d0-.05);c.s=d.s0+dx;c.o=d.o0+dx;c.d=d.d0-dx;
   }else{
@@ -433,6 +520,9 @@ sc.addEventListener('pointerup',endDrag);sc.addEventListener('pointercancel',end
 sc.addEventListener('click',async e=>{
   if(justDragged||S.rec)return;
   if(e.target.closest('[data-addt]')){snap();addTrack();changed();return}
+  if(e.target.closest('[data-ytm]')){S.yt.mute=!S.yt.mute;ytVol();render();queueSave();return}
+  if(e.target.closest('[data-yt]')){ytSheet();return}
+  if(e.target.closest('.row.yt')){setHead(tAt(e));return}
   const row=e.target.closest('.row');if(!row)return;const tr=trk(row.dataset.t);
   if(e.target.closest('[data-m]')){snap();tr.mute=!tr.mute;changed();return}
   if(e.target.closest('[data-s]')){snap();tr.solo=!tr.solo;changed();return}
@@ -479,7 +569,14 @@ $('#bIn').onclick=()=>{if(S.rec)return;S.inP=S.head;if(S.outP!=null&&S.outP<=S.i
 $('#bOut').onclick=()=>{if(S.rec)return;if(S.inP==null||S.head<=S.inP)return toast('先に IN を決めて、それより後ろで OUT を押してください');S.outP=S.head;ui();updPH();toast('OUT を '+fmt(S.outP)+' にしました。● でこの範囲だけ録音します')};
 document.addEventListener('keydown',e=>{if(e.target.matches('input'))return;if(e.code==='Space'){e.preventDefault();$('#bPlay').click()}if(e.key==='r')$('#bRec').click()});
 
-$('#bImp').onclick=()=>{if(!S.rec){ensureCtx();$('#file').click()}};
+$('#bImp').onclick=()=>{
+  if(S.rec)return;ensureCtx();
+  sheet(`<h2>伴奏を入れる</h2><div class="r2"><button class="pri" id="if">スマホのファイルから</button></div><p class="note">音声・動画ファイル(mp3, m4a, wav, mp4 など)を読み込みます。書き出しにも入ります。</p>
+  <div class="r2"><button id="iy">YouTube を埋め込み再生</button></div><p class="note">動画を見ながら一緒に流して録音できます。YouTube の音は書き出しに入りません。</p><div class="r2"><button data-x>閉じる</button></div>`,sh=>{
+    sh.querySelector('#if').onclick=()=>{sh.classList.remove('on');$('#file').click()};
+    sh.querySelector('#iy').onclick=()=>ytSheet();
+  });
+};
 $('#file').onchange=async e=>{
   const fs=[...e.target.files];e.target.value='';
   for(const f of fs){
@@ -532,7 +629,7 @@ $('#bSet').onclick=()=>{
     sh.querySelector('#cal').onclick=e=>calibrate(e.currentTarget);
     let armed=false;sh.querySelector('#new').onclick=e=>{
       if(!armed){armed=true;e.currentTarget.textContent='もう一度押すと全部消えます';return}
-      halt();S.playing=false;S.tracks=[];S.clips=[];S.sel=null;S.head=0;S.inP=S.outP=null;S.take=0;bufs.clear();undoS.length=redoS.length=0;
+      stopAll();S.playing=false;S.yt=null;mountYT();S.tracks=[];S.clips=[];S.sel=null;S.head=0;S.inP=S.outP=null;S.take=0;bufs.clear();undoS.length=redoS.length=0;
       addTrack('伴奏');addTrack('ボーカル1');addTrack('ボーカル2');S.selT=S.tracks[1].id;sh.classList.remove('on');changed();toast('新しいプロジェクトを始めました');
     };
   });
@@ -542,7 +639,7 @@ $('#bExp').onclick=()=>{
   const hasR=S.inP!=null&&S.outP!=null&&S.outP>S.inP,st=trk(S.selT);
   sheet(`<h2>WAVで書き出す</h2>
   <label>範囲</label><select id="er"><option value="all">曲全体(0:00〜${fmt(songEnd())})</option>${hasR?`<option value="r" selected>IN〜OUT(${fmt(S.inP)}〜${fmt(S.outP)})</option>`:''}</select>
-  <p class="note">ミュート・ソロ・音量の設定どおりに混ぜて書き出します。</p>
+  <p class="note">ミュート・ソロ・音量の設定どおりに混ぜて書き出します。${S.yt?'YouTube の音は入りません。':''}</p>
   <div class="r2"><button class="pri" id="em">ミックスを書き出す</button>${st?`<button id="et">「${esc(st.name)}」だけ</button>`:''}</div>
   <div class="r2"><button data-x>キャンセル</button></div>`,sh=>{
     const go=async only=>{const r=sh.querySelector('#er').value==='r';sh.classList.remove('on');await exportWav(r?S.inP:0,r?S.outP:songEnd(),only,only?st.name:'mix')};
@@ -582,7 +679,7 @@ function queueSave(){clearTimeout(saveT);saveT=setTimeout(save,1200)}
 async function save(){
   try{
     const db=await idb(),used=new Set(S.clips.map(c=>c.b)),tx=db.transaction(['kv','buf'],'readwrite');
-    tx.objectStore('kv').put({tracks:S.tracks,clips:S.clips,pps:S.pps,pre:S.pre,lat:S.lat,take:S.take,selT:S.selT},'proj');
+    tx.objectStore('kv').put({tracks:S.tracks,clips:S.clips,pps:S.pps,pre:S.pre,lat:S.lat,take:S.take,selT:S.selT,yt:S.yt},'proj');
     const bs=tx.objectStore('buf');
     for(const id of used){if(savedB.has(id))continue;const B=bufs.get(id);if(!B)continue;const ch=[];for(let i=0;i<B.buf.numberOfChannels;i++)ch.push(B.buf.getChannelData(i));bs.put({sr:B.buf.sampleRate,ch},id);savedB.add(id)}
     const kr=bs.getAllKeys();kr.onsuccess=()=>{for(const k of kr.result)if(!used.has(k)){bs.delete(k);savedB.delete(k)}};
@@ -597,14 +694,14 @@ async function load(){
     const ids=[...new Set(p.clips.map(c=>c.b))],st=db.transaction('buf').objectStore('buf');
     const rs=await Promise.all(ids.map(id=>req(st.get(id))));
     rs.forEach((r,i)=>{if(!r)return;const b=new AudioBuffer({length:r.ch[0].length,numberOfChannels:r.ch.length,sampleRate:r.sr});r.ch.forEach((d,k)=>b.copyToChannel(d,k));addBuf(b,ids[i]);savedB.add(ids[i])});
-    S.tracks=p.tracks;S.clips=p.clips.filter(c=>bufs.has(c.b));S.pps=p.pps||50;S.pre=p.pre??2;S.lat=p.lat??null;S.take=p.take||0;S.selT=trk(p.selT)?p.selT:S.tracks[0].id;
+    S.tracks=p.tracks;S.clips=p.clips.filter(c=>bufs.has(c.b));S.pps=p.pps||50;S.pre=p.pre??2;S.lat=p.lat??null;S.take=p.take||0;S.selT=trk(p.selT)?p.selT:S.tracks[0].id;S.yt=p.yt||null;
     return true;
   }catch(e){return false}
 }
 
 (async()=>{
   if(!await load()){addTrack('伴奏');addTrack('ボーカル1');addTrack('ボーカル2');S.selT=S.tracks[1].id}
-  render();setSt(S.clips.length?'前回の続きから':'「読込」で伴奏を入れてください');
+  render();if(S.yt)mountYT();setSt(S.clips.length||S.yt?'前回の続きから':'「読込」で伴奏を入れてください');
   if(!window.isSecureContext)toast('マイクを使うには https のURLで開いてください');
 })();
 window.addEventListener('resize',()=>render());
