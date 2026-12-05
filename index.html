@@ -82,7 +82,11 @@ body.rec #ph{background:var(--rec)}body.rec #ph::before{border-top-color:var(--r
 </div></div>
 
 <style>
-.tools{display:flex;gap:6px;overflow-x:auto;padding:8px 10px;background:var(--pn);border-top:1px solid var(--ln);scrollbar-width:none}
+.nav{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;padding:8px 8px 0;background:var(--pn);border-top:1px solid var(--ln)}
+.nav button{padding:0;font-size:13px;min-height:44px;touch-action:manipulation;font-variant-numeric:tabular-nums}
+.nav button[data-n=prev],.nav button[data-n=next]{background:#2d3340}
+#time{cursor:pointer;text-decoration:underline dotted rgba(255,255,255,.3);text-underline-offset:5px}
+.tools{display:flex;gap:6px;overflow-x:auto;padding:8px 10px;background:var(--pn);scrollbar-width:none}
 .tools::-webkit-scrollbar{display:none}
 .tools button{flex:none;font-size:13px;padding:0 12px}
 .tools .sep{flex:none;width:1px;background:var(--ln);margin:4px 2px}
@@ -95,6 +99,9 @@ body.rec #bRec i{border-radius:6px;animation:pulse 1s infinite}
 @keyframes pulse{50%{opacity:.45}}
 #bIn.on,#bOut.on{border-color:var(--rec);color:#ffb3b8;background:#2a1215}
 </style>
+<div class="nav" id="nav">
+  <button data-n="prev" aria-label="前の境目へ">◀|</button><button data-n="-5">-5秒</button><button data-n="-1">-1秒</button><button data-n="-0.1">-0.1</button><button data-n="0.1">+0.1</button><button data-n="1">+1秒</button><button data-n="5">+5秒</button><button data-n="next" aria-label="次の境目へ">|▶</button>
+</div>
 <div class="tools" id="tools">
   <button data-a="undo">戻す</button><button data-a="redo">やり直し</button><span class="sep"></span>
   <button data-a="split">分割</button><button data-a="del">削除</button><button data-a="dup">複製</button>
@@ -124,7 +131,7 @@ input[type=range]{width:100%;accent-color:#fff;height:32px}
 .pri{background:#eceef3;color:#111;border-color:#eceef3;font-weight:700}
 .note{font-size:13px;color:var(--dim);line-height:1.7;margin:6px 0 0}
 .note b{color:var(--ink)}
-#toast{position:fixed;left:50%;bottom:calc(180px + env(safe-area-inset-bottom));transform:translate(-50%,10px);background:rgba(0,0,0,.85);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30;max-width:90vw;text-align:center}
+#toast{position:fixed;left:50%;bottom:calc(240px + env(safe-area-inset-bottom));transform:translate(-50%,10px);background:rgba(0,0,0,.85);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30;max-width:90vw;text-align:center}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 </style>
 <div id="sheet"></div>
@@ -356,7 +363,7 @@ function render(){
     h+=`<div class="row${tr.id===S.selT?' on':''}" data-t="${tr.id}" style="--tc:${tr.col}"><div class="th"><div class="nm">${esc(tr.name)}</div><div class="ms"><button class="m${tr.mute?' on':''}" data-m>M</button><button class="s${tr.solo?' on':''}" data-s>S</button></div></div><div class="lane">${cl}</div></div>`;
   }
   h+=`<div class="add"><button data-addt>＋ トラック追加</button></div>`;
-  if(!S.clips.length)h+=`<div class="hint"><b>使い方</b><br>1. 「読込」で伴奏の音声・動画ファイルを入れる<br>2. 録音したいトラックの名前をタップ(赤い点が録音先)<br>3. ● で録音、もう一度 ● で停止<br>4. 曲を分けて録るときは IN / OUT で範囲を決める<br><b>イヤホン推奨</b>(Bluetoothは遅れが大きいので有線がおすすめ)</div>`;
+  if(!S.clips.length)h+=`<div class="hint"><b>使い方</b><br>1. 「読込」で伴奏の音声・動画ファイルを入れる<br>2. 録音したいトラックの名前をタップ(赤い点が録音先)<br>3. ● で録音、もう一度 ● で停止<br>4. 曲を分けて録るときは IN / OUT で範囲を決める<br>5. 再生位置は下の「-5秒」「+1秒」などのボタンで動かせます(長押しで連続)。時刻をタップすると数字で指定できます<br><b>イヤホン推奨</b>(Bluetoothは遅れが大きいので有線がおすすめ)</div>`;
   $('#rows').innerHTML=h;
   for(const el of document.querySelectorAll('.clip'))drawClip(el,clipOf(el.dataset.c));
   updPH();ui();
@@ -433,6 +440,37 @@ sc.addEventListener('click',async e=>{
   const el=e.target.closest('.clip');
   S.selT=tr.id;S.sel=el?el.dataset.c:null;setHead(tAt(e));render();
 });
+/* 再生位置ボタン(長押しで連続移動) */
+function edges(){const p=new Set([0]);for(const c of S.clips){p.add(+c.s.toFixed(3));p.add(+(c.s+c.d).toFixed(3))}if(S.inP!=null)p.add(S.inP);if(S.outP!=null)p.add(S.outP);return[...p].sort((a,b)=>a-b)}
+function navStep(k){
+  if(S.rec)return;
+  const cur=S.playing?pos():S.head;let t;
+  if(k==='prev'){const e=edges().filter(x=>x<cur-.05);t=e.length?e[e.length-1]:0}
+  else if(k==='next'){const e=edges().find(x=>x>cur+.05);if(e==null)return toast('この先に境目はありません');t=e}
+  else t=cur+(+k);
+  setHead(t);follow();
+}
+let navT=0,navI=0;
+const navStop=()=>{clearTimeout(navT);clearInterval(navI)};
+$('#nav').addEventListener('pointerdown',e=>{
+  const b=e.target.closest('[data-n]');if(!b)return;e.preventDefault();navStop();
+  const k=b.dataset.n;navStep(k);
+  if(k!=='prev'&&k!=='next')navT=setTimeout(()=>{navI=setInterval(()=>navStep(k),110)},420);
+});
+for(const ev of['pointerup','pointercancel','pointerleave'])$('#nav').addEventListener(ev,navStop);
+$('#nav').addEventListener('contextmenu',e=>e.preventDefault());
+$('#time').onclick=()=>{
+  if(S.rec)return;const c=clipOf(S.sel);
+  sheet(`<h2>再生位置へ移動</h2><label>時間(例: 1:23.5 または 83.5)</label><input type="text" id="tj" inputmode="decimal" value="${fmt(S.head)}">
+  <div class="r2"><button class="pri" id="tgo">移動</button></div>
+  <div class="r2">${S.inP!=null?'<button data-j="in">IN へ</button>':''}${S.outP!=null?'<button data-j="out">OUT へ</button>':''}${c?'<button data-j="cs">選択クリップの頭</button><button data-j="ce">選択クリップの終わり</button>':''}<button data-j="end">曲の終わり</button></div>
+  <div class="r2"><button data-x>閉じる</button></div>`,sh=>{
+    const go=t=>{if(!isFinite(t))return toast('時間の書き方が正しくありません');setHead(t);follow();sh.classList.remove('on')};
+    sh.querySelector('#tgo').onclick=()=>{const v=sh.querySelector('#tj').value.trim().replace('：',':'),p=v.split(':');go(p.length>1?(+p[0])*60+(+p[1]):+v)};
+    sh.querySelector('#tj').onkeydown=e=>{if(e.key==='Enter')sh.querySelector('#tgo').click()};
+    sh.querySelectorAll('[data-j]').forEach(b=>b.onclick=()=>{const j=b.dataset.j;go(j==='in'?S.inP:j==='out'?S.outP:j==='cs'?c.s:j==='ce'?c.s+c.d:songEnd())});
+  });
+};
 $('#tools').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!S.rec)ACT[b.dataset.a]()});
 $('#bPlay').onclick=()=>{if(S.rec)return stopRec();S.playing?pause():play(S.head)};
 $('#bHome').onclick=()=>{if(S.rec)return;setHead(0);$('#sc').scrollLeft=0};
