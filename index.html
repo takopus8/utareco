@@ -135,7 +135,7 @@ body.rec #bRec i{border-radius:6px;animation:pulse 1s infinite}
 .card label{display:block;margin:16px 0 6px;font-size:13px;color:var(--dim)}
 .card input[type=text],.card select,.card input[type=number]{width:100%;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--ln);background:var(--bg);color:var(--ink)}
 input[type=range]{width:100%;accent-color:#fff;height:32px}
-.r2{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.r2 button{flex:1 1 40%}
+.r2{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.r2 button{flex:1 1 40%}.r2.p button{flex:1 1 28%}
 .danger{color:#ff8a92;border-color:#5a2a2e}
 .pri{background:#eceef3;color:#111;border-color:#eceef3;font-weight:700}
 .note{font-size:13px;color:var(--dim);line-height:1.7;margin:6px 0 0}
@@ -169,11 +169,13 @@ function setSt(m){$('#st').textContent=m}
 function ensureCtx(){
   if(!ctx){
     ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
-    master=ctx.createGain();master.connect(ctx.destination);
+    master=ctx.createGain();master.connect(limiter(ctx));
     if(S.lat==null){S.lat=estLat();queueSave()}
   }
   if(ctx.state!=='running')ctx.resume().catch(()=>{});
 }
+/* 音量を大きく上げても音が割れないように、最後に強めのリミッターを通す */
+function limiter(ac){const c=ac.createDynamicsCompressor();c.threshold.value=-2;c.knee.value=0;c.ratio.value=20;c.attack.value=.002;c.release.value=.2;c.connect(ac.destination);return c}
 function estLat(){return Math.round(((ctx.baseLatency||0)+(ctx.outputLatency||0))*2000+15)}
 
 function peaks(b){
@@ -627,11 +629,15 @@ function sheet(html,bind){
 }
 function trackSheet(tr){
   sheet(`<h2>トラック設定</h2><label>名前</label><input type="text" id="tn" value="${esc(tr.name)}" maxlength="20">
-  <label>音量 <span id="tvv">${Math.round(tr.vol*100)}%</span></label><input type="range" id="tv" min="0" max="2" step="0.01" value="${tr.vol}">
+  <label>音量 <span id="tvv">${Math.round(tr.vol*100)}%</span>(最大1000%)</label><input type="range" id="tv" min="0" max="10" step="0.05" value="${tr.vol}">
+  <div class="r2 p">${[50,100,200,300,500,1000].map(v=>`<button data-v="${v}">${v}%</button>`).join('')}</div>
+  <p class="note">200%を超えるあたりから、大きい音は自動で抑えられて(音割れ防止)、音がつぶれた感じになっていきます。</p>
   <div class="r2"><button class="danger" id="td">トラックを削除</button><button class="pri" data-x>閉じる</button></div>`,sh=>{
     let snapped=false;const once=()=>{if(!snapped){snap();snapped=true}};
     sh.querySelector('#tn').oninput=e=>{once();tr.name=e.target.value||'トラック';render();queueSave()};
-    sh.querySelector('#tv').oninput=e=>{once();tr.vol=+e.target.value;sh.querySelector('#tvv').textContent=Math.round(tr.vol*100)+'%';const g=liveG.get(tr.id);if(g)g.gain.value=tr.vol;queueSave()};
+    const setV=v=>{once();tr.vol=v;sh.querySelector('#tv').value=v;sh.querySelector('#tvv').textContent=Math.round(v*100)+'%';const g=liveG.get(tr.id);if(g)g.gain.value=v;queueSave()};
+    sh.querySelector('#tv').oninput=e=>setV(+e.target.value);
+    sh.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>setV(b.dataset.v/100));
     sh.querySelector('#td').onclick=()=>{snap();S.tracks=S.tracks.filter(t=>t!==tr);S.clips=S.clips.filter(c=>c.t!==tr.id);S.selT=S.tracks[0]?S.tracks[0].id:null;S.sel=null;sh.classList.remove('on');changed();toast('削除しました(「戻す」で復活できます)')};
   });
 }
@@ -679,7 +685,7 @@ async function exportWav(a,z,only,name){
   setSt('書き出し中…');
   try{
     const sr=44100,oc=new OfflineAudioContext(2,Math.ceil((z-a)*sr),sr);
-    schedule(oc,oc.destination,a,0,null,only);
+    schedule(oc,limiter(oc),a,0,null,only);
     const b=await oc.startRendering(),blob=wav(b),url=URL.createObjectURL(blob);
     const d=new Date(),p=n=>String(n).padStart(2,'0');
     const el=document.createElement('a');el.href=url;el.download=`${String(name).replace(/[^\w぀-ヿ一-鿿-]/g,'_')}-${d.getMonth()+1}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.wav`;
