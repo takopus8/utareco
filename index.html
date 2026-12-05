@@ -346,6 +346,13 @@ function capture(onChunk){
 async function endCapture(n){
   await new Promise(r=>{n._done=r;n.port.postMessage('stop');setTimeout(r,700)});
   try{micSrc.disconnect(n)}catch(e){}try{n.disconnect()}catch(e){}
+  releaseMic();
+}
+/* マイクを開いたままだと、スマホが「通話モード」になって他の音(YouTubeなど)が小さくなるので、使い終わったら閉じる */
+function releaseMic(){
+  try{micSrc&&micSrc.disconnect()}catch(e){}
+  if(mic)mic.getTracks().forEach(t=>t.stop());
+  mic=null;micSrc=null;
 }
 function joinChunks(ch){const len=ch.reduce((a,b)=>a+b.length,0),d=new Float32Array(len);let k=0;for(const c of ch){d.set(c,k);k+=c.length}return d}
 
