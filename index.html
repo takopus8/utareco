@@ -224,7 +224,7 @@ function play(from){
     ytP.seekTo(vt,true);ytP.playVideo();
     const t1=Date.now(),wait=()=>{
       if(tok!==ytTok)return;
-      if(ytP.getPlayerState()===1){startAudio(ytP.getCurrentTime()+y.off+.05);ytLastFix=Date.now();if(!S.rec)setSt('YouTube と一緒に再生中');return}
+      if(ytP.getPlayerState()===1){startAudio(ytP.getCurrentTime()+y.off+.05);ytReset('yt');if(!S.rec)setSt('YouTube と一緒に再生中');return}
       if(Date.now()-t1>8000){S.playing=false;S.waiting=false;ui();if(S.rec)stopRec();toast('YouTubeが再生できません。動画を一度タップして再生・停止してから ▶ を押してください');return}
       setTimeout(wait,40);
     };wait();
@@ -232,7 +232,7 @@ function play(from){
   }
   ytP.pauseVideo();
   startAudio(from);
-  if(vt<0){ytP.seekTo(0,true);ytP.pauseVideo();ytStartT=setTimeout(()=>{if(tok===ytTok&&S.playing){ytP.playVideo();ytLastFix=0}},Math.max(0,-vt*1000-150))}
+  if(vt<0){ytP.seekTo(0,true);ytP.pauseVideo();ytReset('audio');ytStartT=setTimeout(()=>{if(tok===ytTok&&S.playing){ytP.playVideo();ytReset('audio')}},Math.max(0,-vt*1000-150))}
 }
 function stopAll(){halt();ytTok++;clearTimeout(ytStartT);if(ytOn())ytP.pauseVideo();S.waiting=false}
 function pause(){
@@ -243,13 +243,7 @@ function pause(){
 function tick(){
   if(!S.playing||S.waiting)return;
   S.head=pos();updPH();follow();
-  if(ytOn()&&Date.now()-ytLastFix>1500){
-    const vt=S.head-S.yt.off,st=ytP.getPlayerState();
-    if(vt>0&&vt<(S.yt.dur||1e9)-.3){
-      if(st!==1&&st!==3){ytP.playVideo()}
-      else if(st===1&&Math.abs(ytP.getCurrentTime()-vt)>.25){ytP.seekTo(vt+.1,true);ytLastFix=Date.now()}
-    }
-  }
+  if(ytOn()&&ytSync())return;
   const endT=Math.max(songEnd(),S.yt&&S.yt.dur?S.yt.off+S.yt.dur:0);
   if(S.rec){if(S.outP!=null&&S.outP>recInfo.punch&&S.head>=S.outP+.25){stopRec();return}}
   else if(S.head>endT+.3){pause();return}
@@ -257,7 +251,24 @@ function tick(){
 }
 
 /* ---------- YouTube 埋め込み再生 ---------- */
-let ytP=null,ytReady=false,ytApiP=null,ytTok=0,ytStartT=0,ytLastFix=0;
+let ytP=null,ytReady=false,ytApiP=null,ytTok=0,ytStartT=0,ytLastFix=0,ytMode='yt',ytS=[],ytPrev=-1;
+function ytReset(m){if(m)ytMode=m;ytS=[];ytPrev=-1;ytLastFix=performance.now()}
+/* ズレ補正:YouTubeの時刻は荒く更新されるので、新しい値だけを集めて中央値で判断する。
+   動画から再生を始めたときは「音の側」を動画に合わせ直す(動画は止まらない)。
+   録音中や音を先に鳴らしたときだけ、大きくズレたら動画を一度だけ動かす。 */
+function ytSync(){
+  const vt=S.head-S.yt.off,dur=S.yt.dur||1e9,now=performance.now();
+  if(vt<=0||vt>=dur-.3)return false;
+  const st=ytP.getPlayerState();
+  if(st!==1){if(st!==3&&now-ytLastFix>3000){ytP.playVideo();ytReset()}return false}
+  const t=ytP.getCurrentTime();
+  if(t!==ytPrev){ytPrev=t;ytS.push({d:t-vt,at:now});if(ytS.length>24)ytS.shift()}
+  if(now-ytLastFix<(S.rec?5000:2500)||ytS.length<6||now-ytS[0].at<1200)return false;
+  const ds=ytS.map(x=>x.d).sort((a,b)=>a-b),med=ds[ds.length>>1];
+  if(Math.abs(med)<.35)return false;
+  if(ytMode==='yt'&&!S.rec){halt();startAudio(S.head+med);ytReset();return true}
+  ytP.seekTo(vt+.1,true);ytReset();return false;
+}
 const ytOn=()=>!!(S.yt&&ytP&&ytReady);
 function ytId(s){s=String(s||'').trim();const m=s.match(/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/|live\/)([\w-]{11})/);return m?m[1]:(/^[\w-]{11}$/.test(s)?s:null)}
 function loadYTApi(){
